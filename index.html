@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Offline KI">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>Offline KI</title>
+<style>
+:root{--bg:#fff;--fg:#111;--card:#f3f4f6;--ac:#059669}
+@media(prefers-color-scheme:dark){:root{--bg:#111827;--fg:#f9fafb;--card:#1f2937;--ac:#10b981}}
+*{box-sizing:border-box}
+body{margin:0;padding:env(safe-area-inset-top) 12px env(safe-area-inset-bottom);background:var(--bg);color:var(--fg);font:16px/1.5 -apple-system,system-ui,sans-serif;max-width:800px;margin:auto}
+h1{font-size:20px;margin:12px 0}
+select,textarea,button{width:100%;font:inherit;padding:10px;margin:6px 0;border-radius:8px;border:1px solid #9994;background:var(--card);color:var(--fg)}
+button{background:var(--ac);color:#fff;border:0;font-weight:600}
+button:disabled{opacity:.5}
+#out{white-space:pre-wrap;background:var(--card);padding:10px;border-radius:8px;min-height:120px}
+#st{font-size:14px;opacity:.8}
+</style></head><body>
+<h1>Offline KI (Textgenerator)</h1>
+<select id="model">
+<option value="Qwen2.5-1.5B-Instruct-q4f16_1-MLC">Qwen2.5 1.5B (klein, schnell)</option>
+<option value="Qwen2.5-3B-Instruct-q4f16_1-MLC">Qwen2.5 3B (besser, mehr Speicher)</option>
+<option value="Llama-3.2-3B-Instruct-q4f16_1-MLC">Llama 3.2 3B</option>
+<option value="Phi-3.5-vision-instruct-q4f16_1-MLC">Phi 3.5 Vision (Bilder, sehr speicherhungrig)</option>
+</select>
+<button id="load">Modell laden</button>
+<div id="st">Noch nicht geladen.</div>
+<input type="file" id="img" accept="image/*" style="display:none">
+<button id="imgbtn" type="button" style="background:#6b7280">Bild hinzufügen</button>
+<img id="prev" style="max-width:100%;max-height:200px;display:none;border-radius:8px">
+<button id="ocr" type="button" disabled>Text aus Bild lesen (OCR)</button>
+<textarea id="in" rows="5" placeholder="Was soll geschrieben werden? z. B. Schreibe eine E-Mail an meinen Lehrer, ..."></textarea>
+<button id="go" disabled>Text erstellen</button>
+<div id="out"></div>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script type="module">
+import * as webllm from "https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.79/+esm";
+const $=id=>document.getElementById(id);
+let engine=null,loadedModel="",imgData=null,ocrData=null;
+const isVision=m=>/vision/i.test(m);
+if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
+if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
+if(!navigator.gpu)$("st").textContent="WebGPU nicht verfügbar. Dieses Gerät/dieser Browser unterstützt es nicht.";
+$("load").onclick=async()=>{
+  if(!navigator.gpu)return;
+  $("load").disabled=true;
+  try{
+    engine=await webllm.CreateMLCEngine($("model").value,{initProgressCallback:p=>$("st").textContent=p.text});
+    loadedModel=$("model").value;
+    $("st").textContent="Bereit. Funktioniert jetzt auch offline, solange der Cache bleibt.";
+    $("go").disabled=false;
+  }catch(e){$("st").textContent="Fehler: "+e.message;$("load").disabled=false;}
+};
+$("imgbtn").onclick=()=>$("img").click();
+$("img").onchange=e=>{
+  const f=e.target.files[0];if(!f)return;
+  const im=new Image();
+  im.onload=()=>{
+    const k=Math.min(1,768/Math.max(im.width,im.height));
+    const c=document.createElement("canvas");c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);
+    c.getContext("2d").drawImage(im,0,0,c.width,c.height);
+    imgData=c.toDataURL("image/jpeg",.85);
+    const k2=Math.min(1,2000/Math.max(im.width,im.height));
+    const c2=document.createElement("canvas");c2.width=Math.round(im.width*k2);c2.height=Math.round(im.height*k2);
+    c2.getContext("2d").drawImage(im,0,0,c2.width,c2.height);
+    ocrData=c2.toDataURL("image/png");
+    $("ocr").disabled=false;
+    $("prev").src=imgData;$("prev").style.display="block";
+  };
+  im.src=URL.createObjectURL(f);
+};
+$("ocr").onclick=async()=>{
+  if(!ocrData||typeof Tesseract==="undefined"){$("st").textContent="Tesseract nicht geladen (Internet beim ersten Mal nötig).";return;}
+  $("ocr").disabled=true;
+  try{
+    const r=await Tesseract.recognize(ocrData,"deu+eng",{logger:m=>{if(m.status)$("st").textContent="OCR: "+m.status+(m.progress?" "+Math.round(m.progress*100)+"%":"");}});
+    $("in").value=r.data.text.trim();
+    $("st").textContent="OCR fertig. Text prüfen und korrigieren, dann Anweisung davor schreiben.";
+  }catch(e){$("st").textContent="OCR-Fehler: "+e.message;}
+  $("ocr").disabled=false;
+};
+$("go").onclick=async()=>{
+  const t=$("in").value.trim();if(!t||!engine)return;
+  $("go").disabled=true;$("out").textContent="";
+  try{
+    const sys="Du bist ein Schreibassistent. Antworte immer auf Deutsch, außer es wird eine andere Sprache verlangt. Schreibe klar und sachlich. Erfinde keine Fakten.";
+    let messages;
+    if(isVision(loadedModel)){
+      const content=[{type:"text",text:t+"\n(Antworte auf Deutsch.)"}];
+      if(imgData)content.push({type:"image_url",image_url:{url:imgData}});
+      messages=[{role:"user",content}];
+    }else{
+      if(imgData)$("out").textContent="Hinweis: Das geladene Modell kann keine Bilder lesen, das Bild wird ignoriert.\n\n";
+      messages=[{role:"system",content:sys},{role:"user",content:t}];
+    }
+    const s=await engine.chat.completions.create({stream:true,temperature:.7,max_tokens:800,messages});
+    for await(const c of s){$("out").textContent+=c.choices[0]?.delta?.content||"";}
+  }catch(e){$("out").textContent="Fehler: "+e.message;}
+  $("go").disabled=false;
+};
+</script></body></html>
